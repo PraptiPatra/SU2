@@ -27,6 +27,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include "../code_config.hpp"
 #include "../parallelization/omp_structure.hpp"
 
@@ -695,8 +697,30 @@ FORCEINLINE void Push_TapePosition() {
 #endif
 }
 
+/*!
+ * \brief Keep only the first occurrence of each preaccumulation input.
+ * \note The same variable (or a copy that shares its identifier) can be registered more than once, for example when
+ * a boundary condition uses the values of one node for both sides of the face. CoDiPack then stores its derivative
+ * once per occurrence if the local Jacobian is computed in forward mode, i.e. the derivative is counted repeatedly.
+ */
+FORCEINLINE void RemoveRepeatedPreaccInputs() {
+  auto& identifiers = PreaccHelper.inputData;
+  auto& tapeData = PreaccHelper.inputTapeData;
+  size_t nUnique = 0;
+  for (size_t i = 0; i < identifiers.size(); ++i) {
+    const auto end = identifiers.begin() + nUnique;
+    if (std::find(identifiers.begin(), end, identifiers[i]) != end) continue;
+    identifiers[nUnique] = identifiers[i];
+    tapeData[nUnique] = tapeData[i];
+    ++nUnique;
+  }
+  identifiers.resize(nUnique);
+  tapeData.resize(nUnique);
+}
+
 FORCEINLINE void EndPreacc() {
   if (PreaccActive) {
+    RemoveRepeatedPreaccInputs();
     PreaccHelper.finish(false);
     PreaccActive = false;
   }
@@ -856,11 +880,12 @@ FORCEINLINE int ComputeTag(unsigned short iZone) {
 FORCEINLINE void ClearTagOnVariable(su2double& v) { AD::getTape().clearTagOnVariable(v); }
 
 FORCEINLINE void SetTagOnVariable(su2double& v, int zone_tag = 0, int run_tag = 0) {
-  int tag = v.getIdentifier().tag;
+  /*--- Since CoDiPack 3.x, the identifier of a tag tape value is the tag itself. ---*/
+  auto& tag = v.getIdentifier();
   int tens = (zone_tag > 0) ? zone_tag + 1 : tag / 10;
   int ones = (run_tag > 0 && run_tag < 10) ? run_tag : tag % 10;
   if (tag != 0) {
-    v.getIdentifier().tag = tens * 10 + ones;
+    tag = tens * 10 + ones;
   }
 }
 
@@ -937,9 +962,10 @@ void Finalize();
 
 /*--- If we compile under OSX we have to overload some of the operators for
  *   complex numbers to avoid the use of the standard operators
- *  (they use a lot of functions that are only defined for doubles) ---*/
+ *  (they use a lot of functions that are only defined for doubles).
+ *   The MSVC STL needs the same overloads when su2double is an AD type. ---*/
 
-#ifdef __APPLE__
+#if (defined(__APPLE__) || defined(_MSC_VER)) && (defined(CODI_REVERSE_TYPE) || defined(CODI_FORWARD_TYPE))
 
 namespace std {
 
